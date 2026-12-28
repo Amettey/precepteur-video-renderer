@@ -14,6 +14,22 @@ on:
         required: true
         type: string
         default: "Bienvenue dans ce cours de PRÉCEPTEUR 2.0."
+      job_id:
+        description: "Identifiant unique du rendu"
+        required: true
+        type: string
+      r2_key:
+        description: "Clé de destination dans R2"
+        required: true
+        type: string
+      chat_id:
+        description: "Identifiant Telegram du chat"
+        required: true
+        type: string
+      student_id:
+        description: "Identifiant de l'élève dans D1"
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -27,27 +43,20 @@ jobs:
       - name: Installer FFmpeg
         run: |
           sudo apt-get update
-          sudo apt-get install -y ffmpeg
+          sudo apt-get install -y ffmpeg fonts-dejavu-core
 
-      - name: Créer le texte de la vidéo
+      - name: Préparer le contenu
         env:
           VIDEO_TITLE: ${{ inputs.title }}
           VIDEO_SCRIPT: ${{ inputs.script }}
         run: |
           mkdir -p output
           python3 - <<'PY'
-          import os
-          import textwrap
-
+          import os, textwrap
           title = os.environ["VIDEO_TITLE"]
           script = os.environ["VIDEO_SCRIPT"]
-
-          def safe(s):
-              return s.replace("\\", "\\\\").replace("'", "\\'").replace(":", "\\:").replace("%", "\\%")
-
           with open("output/title.txt", "w", encoding="utf-8") as f:
-              f.write(title)
-
+              f.write(title.replace("\\", " ").replace(":", " "))
           with open("output/script.txt", "w", encoding="utf-8") as f:
               f.write("\n".join(textwrap.wrap(script, 65)))
           PY
@@ -60,7 +69,53 @@ jobs:
             -c:v libx264 -pix_fmt yuv420p -movflags +faststart \
             output/precepteur-cours.mp4
 
-      - name: Publier le MP4 comme artefact
+      - name: Envoyer la vidéo vers Cloudflare R2
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_BUCKET_NAME: ${{ secrets.R2_BUCKET_NAME }}
+          R2_KEY: ${{ inputs.r2_key }}
+        run: |
+          aws s3 cp output/precepteur-cours.mp4 "s3://${R2_BUCKET_NAME}/${R2_KEY}" \
+            --endpoint-url "https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com" \
+            --content-type "video/mp4"
+
+      - name: Notifier le Worker que la vidéo est prête
+        env:
+          CALLBACK_URL: https://precepteur-bot.gbon-rougeo.workers.dev/render-callback
+          CALLBACK_SECRET: ${{ secrets.RENDER_CALLBACK_SECRET }}
+          JOB_ID: ${{ inputs.job_id }}
+          R2_KEY: ${{ inputs.r2_key }}
+          CHAT_ID: ${{ inputs.chat_id }}
+          STUDENT_ID: ${{ inputs.student_id }}
+          VIDEO_TITLE: ${{ inputs.title }}
+        run: |
+          python3 - <<'PY'
+          import json, os, urllib.request
+          payload = {
+              "job_id": os.environ["JOB_ID"],
+              "r2_key": os.environ["R2_KEY"],
+              "chat_id": os.environ["CHAT_ID"],
+              "student_id": os.environ["STUDENT_ID"],
+              "title": os.environ["VIDEO_TITLE"],
+              "status": "completed"
+          }
+          req = urllib.request.Request(
+              os.environ["CALLBACK_URL"],
+              data=json.dumps(payload).encode("utf-8"),
+              headers={
+                  "Content-Type": "application/json",
+                  "X-Render-Secret": os.environ["CALLBACK_SECRET"]
+              },
+              method="POST"
+          )
+          with urllib.request.urlopen(req, timeout=30) as response:
+              print("Worker callback:", response.status, response.read().decode("utf-8"))
+          PY
+
+      - name: Publier un artefact de secours
         uses: actions/upload-artifact@v4
         with:
           name: precepteur-video
