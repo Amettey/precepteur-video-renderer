@@ -1,0 +1,68 @@
+
+name: Precepteur Video Renderer
+
+on:
+  workflow_dispatch:
+    inputs:
+      title:
+        description: "Titre de la vidéo"
+        required: true
+        type: string
+        default: "Cours de PRÉCEPTEUR"
+      script:
+        description: "Texte pédagogique à afficher"
+        required: true
+        type: string
+        default: "Bienvenue dans ce cours de PRÉCEPTEUR 2.0."
+
+permissions:
+  contents: read
+
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Installer FFmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+
+      - name: Créer le texte de la vidéo
+        env:
+          VIDEO_TITLE: ${{ inputs.title }}
+          VIDEO_SCRIPT: ${{ inputs.script }}
+        run: |
+          mkdir -p output
+          python3 - <<'PY'
+          import os
+          import textwrap
+
+          title = os.environ["VIDEO_TITLE"]
+          script = os.environ["VIDEO_SCRIPT"]
+
+          def safe(s):
+              return s.replace("\\", "\\\\").replace("'", "\\'").replace(":", "\\:").replace("%", "\\%")
+
+          with open("output/title.txt", "w", encoding="utf-8") as f:
+              f.write(title)
+
+          with open("output/script.txt", "w", encoding="utf-8") as f:
+              f.write("\n".join(textwrap.wrap(script, 65)))
+          PY
+
+      - name: Générer la vidéo MP4
+        run: |
+          ffmpeg -y \
+            -f lavfi -i color=c=0x10243A:s=1280x720:d=15:r=25 \
+            -vf "drawtext=fontfile=/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf:textfile=output/title.txt:fontcolor=white:fontsize=52:x=(w-text_w)/2:y=180,drawtext=fontfile=/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf:textfile=output/script.txt:fontcolor=white:fontsize=30:line_spacing=18:x=100:y=310" \
+            -c:v libx264 -pix_fmt yuv420p -movflags +faststart \
+            output/precepteur-cours.mp4
+
+      - name: Publier le MP4 comme artefact
+        uses: actions/upload-artifact@v4
+        with:
+          name: precepteur-video
+          path: output/precepteur-cours.mp4
+          retention-days: 7
